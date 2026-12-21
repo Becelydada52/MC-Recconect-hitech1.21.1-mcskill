@@ -136,7 +136,7 @@ class Engine:
         # A transport error may precede the S5 shutdown reason in the same poll.
         # Apply the long wait only once and never push back an ongoing retry.
         if (server_closed and not self.restart_seen and self.p.phase=="wait"
-                and not self.p.confirmed and not self.p.index):
+                and not self.p.confirmed and not self.retry_from_join and not self.p.index):
             self.restart_seen=True
             self.p.deadline=now+self.cfg.restart_delay
             self.msg(f"S5 закрыт на перезапуск. Первая попытка через {self.cfg.restart_delay} с.")

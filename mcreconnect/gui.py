@@ -169,7 +169,7 @@ class Window(T.QMainWindow):
         self.tray.activated.connect(lambda reason: self.open_window() if reason==T.QSystemTrayIcon.ActivationReason.Trigger else None)
         outer=T.QWidget(); layout=T.QVBoxLayout(outer); layout.setContentsMargins(20,14,20,20)
         a=T.QLabel("MC Reconnect"); a.setObjectName("hero"); layout.addWidget(a)
-        a=T.QLabel("McSkill  /  HiTech  /  S5     ·     0.1.4"); a.setObjectName("hint"); layout.addWidget(a)
+        a=T.QLabel("McSkill  /  HiTech  /  S5     ·     0.1.5"); a.setObjectName("hint"); layout.addWidget(a)
         self.tabs=T.QTabWidget(); layout.addWidget(self.tabs)
         self.setCentralWidget(outer)
         self.dashboard()
@@ -221,9 +221,9 @@ class Window(T.QMainWindow):
         self.restart_delay.setValue(delay if type(delay) is int and 1<=delay<=3600 else 180)
         self.restart_delay.setSuffix(" с")
         f.addRow("После закрытия S5",self.restart_delay)
-        intervals=str(self.settings.get("intervals","15, 30"))
-        if "restart_delay" not in self.settings and intervals.replace(" ","")=="15,30,60,120":
-            intervals="15, 30"
+        intervals=str(self.settings.get("intervals","30"))
+        if self.settings.get("retry_policy_version") != 2:
+            intervals=core.migrate_intervals(intervals,has_restart_delay="restart_delay" in self.settings)
         self.intervals=T.QLineEdit(intervals)
         self.intervals.setToolTip("Первое число — ожидание при обычном обрыве. Остальные — паузы после неудач, в том числе при рестарте. Последняя пауза повторяется.")
         f.addRow("Обрыв и повторы, с",self.intervals)
@@ -327,7 +327,7 @@ class Window(T.QMainWindow):
         try:
             self.validate()
             d=dict(path=self.path.text(),intervals=self.intervals.text(),marker=self.marker.text(),
-                   restart_delay=self.restart_delay.value(),
+                   restart_delay=self.restart_delay.value(),retry_policy_version=2,
                    night=self.night.isChecked(),tray=self.tray_cb.isChecked(),key=self.key.currentText())
             ROOT.mkdir(parents=True,exist_ok=True)
             t=ROOT/"settings.tmp"; t.write_text(json.dumps(d,ensure_ascii=False,indent=2),encoding="utf-8")

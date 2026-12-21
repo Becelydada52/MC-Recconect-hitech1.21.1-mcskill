@@ -30,10 +30,39 @@ S5_REASONS = (
 )
 NET = re.compile(r"(?:Internal Exception:[ \t]*)?(?:io\.netty\.[\w.$]+:\s*|java\.[\w.$]+:\s*)*"
                  r"(?:Connection reset(?: by peer)?|Connection timed out|"
-                 r"Connection refused|Network is unreachable|Timed out)"
+                 r"Connection refused|Network is unreachable|Timed out|Read timed out|End of stream|Broken pipe|EOFException)"
                  r"(?:\s*(?::\s*/?[\w.\[\]:%-]+|/\S+))?[.!]?", re.I)
 UNSAFE_LOGGER = re.compile(r"chat|tellraw|whisper", re.I)
 AUTH = re.compile(r"^(?:Failed to (?:log in|authenticate|verify username)|Invalid session)(?:\b|:)", re.I)
+# User exits and permanent/account/access failures must not turn into retries,
+# including when the client wraps the reason in a proxy kick prefix.
+MANUAL_REASON = re.compile(
+    r"(?:disconnect(?:ed|ing)?|quit(?: game)?|left(?: the (?:game|server))?|"
+    r"connection closed by (?:the )?client|client disconnected|"
+    r"отменено|отмена|cancel(?:led|ed)?|отключено|отключение|отключился|отключение клиентом|вы отключились|вы вышли|выход из (?:игры|сервера))",
+    re.I,
+)
+NO_RETRY_REASON = re.compile(
+    r"\b(?:ban(?:ned|ishment)?|blacklist(?:ed)?|not whitelisted|white[ -]?list(?:ed)?|"
+    r"access denied|not authori[sz]ed|permission denied|kicked by (?:an? )?(?:admin(?:istrator)?|moderator)|"
+    r"failed to (?:log in|authenticate|verify username)|invalid session|expired session|"
+    r"(?:session|token) (?:expired|invalid)|unauthenticated|online[ -]mode|"
+    r"(?:authentication|authorization|login|log[ -]?in) (?:failed|required|error)|"
+    r"captcha|afk|inactivity|idling|duplicate login|already (?:connected|logged in)|"
+    r"incompatible (?:client|server|version)|outdated (?:client|server)|"
+    r"mod(?:s| list)? mismatch|missing (?:required )?mods|version mismatch)\b"
+    r"|\b(?:бан[аеуы]?|забан[а-яё]*|заблокирован[а-яё]*|блокировк[а-яё]*|"
+    r"бел[а-яё]+ спис[а-яё]+|вайтлист[а-яё]*|доступ (?:запрещ[её]н|ограничен)|"
+    r"нет (?:прав|доступа)|кикнут[а-яё]* (?:администратором|модератором)|"
+    r"авторизаци[а-яё]*|аутентификаци[а-яё]*|не удалось (?:войти|проверить имя)|"
+    r"вход не выполнен|(?:войдите|перезайдите) в аккаунт|"
+    r"(?:недействительн[а-яё]*|просроченн[а-яё]*|истекш[а-яё]*) сесси[а-яё]*|"
+    r"(?:срок (?:действия )?сессии|сесси[а-яё]*) ист[её]к[а-яё]*|"
+    r"капч[а-яё]*|афк|бездействи[а-яё]*|несовместим[а-яё]* верси[а-яё]*|"
+    r"устарел[а-яё]* клиент|отсутствуют моды|вы уже (?:подключены|вошли))\b",
+    re.I,
+)
+_PROXY_KICK_PREFIX = re.compile(r"^(?:Вы были кикнуты с сервера s5|Kicked from (?:server )?s5)\s*:\s*", re.I)
 CHAT = re.compile(r"^(?:\[(?:CHAT|SYSTEM)\]|<[^>]+>)", re.I)
 
 
@@ -90,7 +119,14 @@ def classify(line: str, marker: str = "") -> Event | None:
         reason = body[len(REASON):].strip()
         if reason.rstrip(".").casefold() in {r.rstrip(".").casefold() for r in S5_REASONS} or NET.fullmatch(reason):
             return Event.TECHNICAL
-        return Event.STOP
+        # A nonempty terminal reason from the trusted client is different
+        # from a server-list ping, arbitrary log error, or bare text. Unknown
+        # text still requires the live calibrated return button before input.
+        policy_reason = _PROXY_KICK_PREFIX.sub("", reason).strip(" .!\t")
+        if (not record or not policy_reason or MANUAL_REASON.fullmatch(policy_reason)
+                or NO_RETRY_REASON.search(reason)):
+            return Event.STOP
+        return Event.TECHNICAL
     if level in {"WARN", "ERROR", "FATAL", "INFO"} and AUTH.match(body):
         return Event.STOP
     if (level in {"WARN", "ERROR"} and source in _NETWORK_LOGGERS
@@ -271,9 +307,18 @@ class Tail:
             self.dropping = True
         return [b.decode("utf-8", "replace").rstrip("\r") for b in parts]
 
+def migrate_intervals(value, *, has_restart_delay: bool) -> str:
+    """Replace only the shipped legacy presets; preserve custom backoff."""
+    text = str(value)
+    values = tuple(part for part in re.split(r"[,;\s]+", text.strip()) if part)
+    if values == ("15", "30") or (not has_restart_delay and values == ("15", "30", "60", "120")):
+        return "30"
+    return text
+
+
 @dataclass
 class Policy:
-    delays: tuple[int, ...] = (15, 30)
+    delays: tuple[int, ...] = (30,)
     phase: str = "monitor"
     deadline: float = 0.
     started: float = 0.

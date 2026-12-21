@@ -109,6 +109,66 @@ def scenario(case):
             e.consume_line(MARKER,now)
             tick(now)
             assert e.p.restored==1 and e.p.disruptions==1 and e.p.phase=="monitor"
+        elif case in {"ordinary_30", "unknown_reason_repeat", "policy_stops", "ignore_pinger", "restart_race", "blocked_recheck"}:
+            e=engine.Engine(engine.Config(Path("unused"),(30,),True,MARKER),sys,MockVision(),messages.append,stop.is_set,0)
+            unknown=TECH.replace(core.S5_CLOSED,"Вы были кикнуты с сервера s5: Соединение завершилось с ошибкой X42")
+            if case=="ordinary_30":
+                assert core.Policy().delays==(30,)
+                assert core.migrate_intervals("15, 30",has_restart_delay=True)=="30"
+                assert core.migrate_intervals("15;30;60;120",has_restart_delay=False)=="30"
+                assert core.migrate_intervals("25, 45",has_restart_delay=True)=="25, 45"
+                e.consume_line(RESET,0)
+                tick(29)
+                assert not sys.clicks and e.p.deadline==30
+                tick(30,31,32,33)
+                assert e.p.phase=="join" and len(sys.clicks)==2
+            elif case=="unknown_reason_repeat":
+                assert e.consume_line(unknown,0) is core.Event.TECHNICAL
+                now=0
+                for attempt in range(12):
+                    before=len(sys.clicks)
+                    assert e.p.deadline==now+30 and e.armed
+                    tick(now+29)
+                    assert len(sys.clicks)==before
+                    tick(now+30,now+31,now+32,now+33)
+                    assert len(sys.clicks)==before+2 and e.p.phase=="join"
+                    now+=34
+                    if attempt<11:
+                        sys.screen="disconnect"
+                        assert e.consume_line(unknown,now) is core.Event.TECHNICAL
+                e.consume_line(MARKER,now)
+                assert e.p.phase=="monitor" and e.p.restored==1 and e.p.disruptions==1
+            elif case=="policy_stops":
+                for reason in ("You are banned!", "Вас забанили.", "Доступ запрещён", "Invalid session (Try restarting your game)", "Not whitelisted", "Kicked for inactivity", "Кик за бездействие", "Disconnected", "Отменено"):
+                    test=unknown.replace("Соединение завершилось с ошибкой X42",reason)
+                    assert core.classify(test) is core.Event.STOP,reason
+                e.consume_line(unknown,0)
+                e.consume_line(unknown.replace("Соединение завершилось с ошибкой X42","Недействительная сессия"),1)
+                tick(35)
+                assert not sys.clicks and not e.armed and e.p.phase=="blocked"
+            elif case=="ignore_pinger":
+                pinger=unknown.replace("mcskill/client","net.minecraft.client.multiplayer.ServerStatusPinger")
+                spoof=unknown.replace("mcskill/client","some.mod")
+                for line in (pinger,spoof,RESET.replace("simulation/network","net.minecraft.client.multiplayer.ServerStatusPinger")):
+                    assert e.consume_line(line,0) is None
+                tick(30,67)
+                assert not sys.clicks and e.p.phase=="monitor"
+            elif case=="restart_race":
+                e.consume_line(RESET,0)
+                e.consume_line(TECH,1)
+                e.consume_line(TECH,2)
+                tick(30,180)
+                assert not sys.clicks and e.p.deadline==181
+                tick(181,182,183,184)
+                assert e.p.phase=="join"
+                sys.screen="disconnect"
+                e.consume_line(TECH,185)
+                assert e.p.deadline==215
+            else:
+                sys.screen="network"
+                e.consume_line(unknown,0)
+                tick(30,43)
+                assert not sys.clicks and e.p.phase=="blocked"
         elif case=="internet":
             sys.ok=False; feed(RESET); tick(15,16)
             assert not sys.clicks and e.p.deadline==46
@@ -170,6 +230,12 @@ def scenario(case):
     return True
 
 CASES={
+    "ordinary_30":"Обычный обрыв: первая попытка через 30 секунд",
+    "unknown_reason_repeat":"Неизвестный текст ошибки: 12 попыток и подтверждённый вход",
+    "policy_stops":"Бан, белый список, ручной выход и сессия не повторяются",
+    "ignore_pinger":"Проверка списка серверов и неизвестный источник игнорируются",
+    "restart_race":"Первая пауза рестарта сохраняется, повтор через 30 секунд",
+    "blocked_recheck":"Меню без подтверждённого экрана обрыва не нажимается",
     "restart":"Рестарт S5 и ожидание 180 секунд",
     "s5_retry":"Три отказа S5 и повторы каждые 30 секунд",
     "direct_menu":"Повтор при возврате в меню России №1",

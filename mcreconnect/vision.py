@@ -126,7 +126,26 @@ class Vision:
                 return None
         return best
 
+    def _disconnect_button_is_anchored(self, frame, hit):
+        # The reason/title may change. The calibrated label must match strongly
+        # and stay near its original position; never click raw coordinates.
+        _, (cx, cy, _, _) = self.samples["disconnect_back"]
+        h, w = frame.shape[:2]
+        x, y = hit.point
+        return (hit.score >= .875 and abs(x - cx*w) <= max(12, .035*w)
+                and abs(y - cy*h) <= max(14, .065*h))
+
     def screen(self, frame, group):
+        if group == "disconnect":
+            button = self.find(frame, "disconnect_back")
+            if button is None:
+                return None
+            title = self.find(frame, "disconnect_title")
+            if title is not None:
+                return {"disconnect_title": title, "disconnect_back": button}
+            if self._disconnect_button_is_anchored(frame, button):
+                return {"disconnect_back": button}
+            return None
         hits = {}
         for key in GROUPS[group]:
             hit = self.find(frame,key)
